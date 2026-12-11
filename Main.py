@@ -1,13 +1,14 @@
 API_KEY = open("key.txt").read().strip()
-VIDEO = "input_videos/sample.mp4.mp4"
 NUM_SHORTS = 3
 MODEL = "gemini-3.5-flash-lite"
 
-import json, os, subprocess, time
+import glob, json, os, subprocess, time
 from google import genai
 
+client = genai.Client(api_key=API_KEY)
+os.makedirs("shorts", exist_ok=True)
+
 def to_seconds(t):
-    """Turns "01:30" or "00:01:30" into 90."""
     seconds = 0.0
     for part in str(t).split(":"):
         seconds = seconds * 60 + float(part)
@@ -20,47 +21,55 @@ def get_duration(path):
         capture_output=True, text=True, check=True)
     return float(result.stdout.strip())
 
-duration = get_duration(VIDEO)
-length = f"{int(duration // 60):02d}:{int(duration % 60):02d}"
-print(f"Video length: {length}")
+def make_shorts(path):
+    name = os.path.splitext(os.path.basename(path))[0]
+    done = f"shorts/{name}.done"
+    if os.path.exists(done):
+        return
 
-client = genai.Client(api_key=API_KEY)
+    duration = get_duration(path)
+    length = f"{int(duration // 60):02d}:{int(duration % 60):02d}"
 
-print("Uploading video...")
-video = client.files.upload(file=VIDEO)
-while video.state.name == "PROCESSING":
-    time.sleep(3)
-    video = client.files.get(name=video.name)
-if video.state.name == "FAILED":
-    raise SystemExit("Gemini could not process the video.")
+    print(f"Uploading {path}...")
+    video = client.files.upload(file=path)
+    while video.state.name == "PROCESSING":
+        time.sleep(3)
+        video = client.files.get(name=video.name)
+    if video.state.name == "FAILED":
+        print("Gemini could not process this video.")
+        return
 
-prompt = f"""Watch this video and pick the {NUM_SHORTS} best moments for short clips
-(funny, surprising, emotional or especially useful). Each clip must be 20-60 seconds
-and start and end at natural points. The video is {length} long (MM:SS),
-so no timestamp may be later than that. Return only JSON:
-[{{"start": "MM:SS", "end": "MM:SS", "title": "short title"}}]"""
+    prompt = f"""Pick the {NUM_SHORTS} best moments where the streamer Lacy is the main
+focus for the whole clip (big reactions, funny or surprising moments).
+Do not pick moments that show him in a negative light or could mislead.
+Each clip must be 15-45 seconds. The video is {length} long (MM:SS).
+Return only JSON:
+[{{"start": "MM:SS", "end": "MM:SS", "caption": "short caption naming Lacy"}}]"""
 
-resp = client.models.generate_content(
-    model=MODEL,
-    contents=[video, prompt],
-    config={"response_mime_type": "application/json"},
-)
-clips = json.loads(resp.text)
+    resp = client.models.generate_content(
+        model=MODEL,
+        contents=[video, prompt],
+        config={"response_mime_type": "application/json"},
+    )
 
-os.makedirs("shorts", exist_ok=True)
-for i, c in enumerate(clips, 1):
-    out = f"shorts/short_{i}.mp4"
-    start = to_seconds(c["start"])
-    end = min(to_seconds(c["end"]), duration)
+    for i, c in enumerate(json.loads(resp.text), 1):
+        start = to_seconds(c["start"])
+        end = min(to_seconds(c["end"]), duration)
+        if start >= duration or end <= start:
+            print(f"Skipped clip {i}: bad times")
+            continue
 
-    if start >= duration or end <= start:
-        print(f"Skipped clip {i}: bad times {c['start']} to {c['end']}")
-        continue
+        out = f"shorts/{name}_{i}.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-ss", str(start), "-to", str(end), "-i", path,
+            "-vf", "crop=ih*9/16:ih,scale=1080:1920", out,
+        ], check=True)
 
-    subprocess.run([
-        "ffmpeg", "-y", "-ss", str(start), "-to", str(end),
-        "-i", VIDEO,
-        "-vf", "crop=ih*9/16:ih,scale=1080:1920",
-        out,
-    ], check=True)
-    print(f"Saved {out}: {c['title']}")
+        with open(f"shorts/{name}_{i}.txt", "w", encoding="utf-8") as f:
+            f.write(f"{c['caption']} #Lacy")
+        print(f"Saved {out}")
+
+    open(done, "w").close()
+
+for path in glob.glob("input_videos/*.mp4"):
+    make_shorts(path)
