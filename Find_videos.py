@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 KEY = open("youtube_key.txt").read().strip()
-CHANNEL = "@PUT_LACY_HANDLE_HERE"
+CHANNEL = "@KaiCenatLive"
 
 def api(endpoint, **params):
     params["key"] = KEY
